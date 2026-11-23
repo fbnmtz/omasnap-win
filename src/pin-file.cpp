@@ -1,4 +1,4 @@
-/** @fileoverview Implements pinned snapshot and slot locking. */
+/** @fileoverview Implements pinned snapshot and slot locking on Windows. */
 #include "pin-file.hpp"
 
 #include "capture.hpp"
@@ -10,29 +10,77 @@
 #include <QRegularExpression>
 #include <QString>
 #include <QtLogging>
-#include <memory>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
 #include <fcntl.h>
 #include <sys/file.h>
 #include <unistd.h>
+#endif
 
 PinSnapshotFile::PinSnapshotFile(QString path)
     : path_(QFileInfo(path).absoluteFilePath()) {
-  fd_ = ::open(QFile::encodeName(path_).constData(),
-               O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-  if (fd_ < 0 || ::flock(fd_, LOCK_SH | LOCK_NB) != 0) {
-    if (fd_ >= 0)
-      ::close(fd_);
+#ifdef _WIN32
+  HANDLE h = CreateFileW(
+      reinterpret_cast<const wchar_t *>(path_.utf16()),
+      GENERIC_READ,
+      FILE_SHARE_READ,
+      NULL,
+      OPEN_EXISTING,
+      FILE_ATTRIBUTE_NORMAL,
+      NULL);
+  if (h != INVALID_HANDLE_VALUE) {
+    fd_ = reinterpret_cast<std::intptr_t>(h);
+  } else {
     fd_ = -1;
   }
+#else
+  int fd = ::open(QFile::encodeName(path_).constData(),
+                  O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+  if (fd < 0 || ::flock(fd, LOCK_SH | LOCK_NB) != 0) {
+    if (fd >= 0)
+      ::close(fd);
+    fd_ = -1;
+  } else {
+    fd_ = fd;
+  }
+#endif
 }
 
 PinSnapshotFile::~PinSnapshotFile() {
   if (fd_ < 0)
     return;
-  // Only the last holder may unlink. Upgrade SH -> EX; if another pin still
-  // holds SH, leave the file for that process.
-  const bool lastOwner = !preserve_ && ::flock(fd_, LOCK_EX | LOCK_NB) == 0;
+
+#ifdef _WIN32
+  HANDLE h = reinterpret_cast<HANDLE>(fd_);
+  CloseHandle(h);
+  fd_ = -1;
+
+  if (!preserve_ && isOwnedPath(path_)) {
+    HANDLE hEx = CreateFileW(
+        reinterpret_cast<const wchar_t *>(path_.utf16()),
+        GENERIC_READ | GENERIC_WRITE | DELETE,
+        0, // Exclusive access
+        NULL,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        NULL);
+    if (hEx != INVALID_HANDLE_VALUE) {
+      CloseHandle(hEx);
+      QFile::remove(path_);
+      QFile::remove(operationLogPath(path_));
+      QFile::remove(thumbnailPath(path_));
+      QFile::remove(previewPath());
+      QFile::remove(operationLogPath(previewPath()));
+    }
+  }
+#else
+  int fd = static_cast<int>(fd_);
+  const bool lastOwner = !preserve_ && ::flock(fd, LOCK_EX | LOCK_NB) == 0;
   if (lastOwner && isOwnedPath(path_)) {
     QFile::remove(path_);
     QFile::remove(operationLogPath(path_));
@@ -40,7 +88,9 @@ PinSnapshotFile::~PinSnapshotFile() {
     QFile::remove(previewPath());
     QFile::remove(operationLogPath(previewPath()));
   }
-  ::close(fd_);
+  ::close(fd);
+  fd_ = -1;
+#endif
 }
 
 bool PinSnapshotFile::isLocked() const { return fd_ >= 0; }
@@ -69,8 +119,7 @@ std::shared_ptr<PinSnapshotFile> copyPinDocument(const QString &path, QString &e
   OperationLog log;
   if (!loadSidecarOperationLog(path, log, error))
     return {};
-  // The visible PNG is flattened. If its capture is still on the shelf,
-  // restore the working document so editing a preview retains its layers too.
+
   QString source = path;
   QString recentError;
   if (const auto recent = findRecentSnap(log.recentId, &recentError)) {
@@ -82,8 +131,7 @@ std::shared_ptr<PinSnapshotFile> copyPinDocument(const QString &path, QString &e
     error = recentError;
     return {};
   }
-  // This is a new working document, not a completed export. Further editing
-  // must not keep pointing Reveal at the preceding saved version.
+
   log.savedPath.clear();
   const QString copy = pinnedSnapshotPath(1);
   if (copy.isEmpty() || !QFile::copy(source, copy)) {

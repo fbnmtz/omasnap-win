@@ -1,0 +1,12 @@
+{
+  "name": "omasnap-win",
+  "version-string": "1.0.0",
+  "description": "Fast screenshot and annotation overlay for Windows 10/11",
+  "homepage": "https://github.com/omacom/omasnap",
+  "license": "GPL-3.0-or-later",
+  "dependencies": [
+    "qtbase",
+    "qtsvg",
+    "libdeflate"
+  ]
+}

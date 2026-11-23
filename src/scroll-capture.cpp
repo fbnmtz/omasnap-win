@@ -4,7 +4,7 @@
 
 #include "scroll-inject.hpp"
 
-#include <LayerShellQt/Window>
+// #include <LayerShellQt/Window>
 
 #include <QtConcurrent/QtConcurrentRun>
 
@@ -205,9 +205,9 @@ void ScrollCapturePanel::release() {
   // Hand the surface back whole: no hole, keyboard exclusive again.
   if (QWindow *window = surfaceWindow())
     window->setMask(QRegion());
-  if (layer_)
-    layer_->setKeyboardInteractivity(
-        LayerShellQt::Window::KeyboardInteractivityExclusive);
+  // if (layer_)
+  //   layer_->setKeyboardInteractivity(
+  //       LayerShellQt::Window::KeyboardInteractivityExclusive);
   hide();
 }
 
@@ -313,9 +313,9 @@ void ScrollCapturePanel::setKeyboardGrab(bool grab) {
   if (released_ || !layer_ || keyboardGrabbed_ == grab)
     return;
   keyboardGrabbed_ = grab;
-  layer_->setKeyboardInteractivity(
-      grab ? LayerShellQt::Window::KeyboardInteractivityExclusive
-           : LayerShellQt::Window::KeyboardInteractivityOnDemand);
+  // layer_->setKeyboardInteractivity(
+  //     grab ? LayerShellQt::Window::KeyboardInteractivityExclusive
+  //          : LayerShellQt::Window::KeyboardInteractivityOnDemand);
 }
 
 // ---- capture -----------------------------------------------------------------

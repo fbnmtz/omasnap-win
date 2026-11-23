@@ -1,53 +1,27 @@
+/** @fileoverview Overlay dismissal via Qt Local IPC. */
 #include "overlay-dismissal.hpp"
-#include "capture.hpp"
 
-#include <QByteArray>
 #include <QCoreApplication>
-#include <QDir>
 #include <QEvent>
-#include <QFile>
 #include <QKeyEvent>
-#include <QObject>
-#include <QSocketNotifier>
-#include <QString>
+#include <QLocalServer>
+#include <QLocalSocket>
 #include <QWidget>
-#include <Qt>
-#include <QtLogging>
-#include <QtTypes>
-
-#include <cerrno>
-#include <cstring>
-#include <sys/socket.h>
-#include <sys/un.h>
-#include <unistd.h>
 
 namespace {
-QString socketPath() {
-  const QString runtime = secureRuntimeDirectory();
-  return runtime.isEmpty()
-             ? QString()
-             : QDir(runtime).filePath(QStringLiteral("overlay-close.sock"));
+constexpr auto kServerName = "omasnap-dismiss";
 }
-
-bool socketAddress(const QString &path, sockaddr_un &address) {
-  const QByteArray encoded = QFile::encodeName(path);
-  if (encoded.isEmpty() ||
-      encoded.size() >= static_cast<qsizetype>(sizeof(address.sun_path)))
-    return false;
-  address.sun_family = AF_UNIX;
-  std::memcpy(address.sun_path, encoded.constData(), encoded.size() + 1);
-  return true;
-}
-} // namespace
 
 OverlayDismissal::OverlayDismissal(QWidget &overlay)
-    : QObject(&overlay), overlay_(overlay), path_(socketPath()) {
+    : QObject(&overlay), overlay_(overlay) {
   overlay_.installEventFilter(this);
   if (overlay_.isVisible())
     listen();
 }
 
-OverlayDismissal::~OverlayDismissal() { stop(); }
+OverlayDismissal::~OverlayDismissal() {
+  stop();
+}
 
 bool OverlayDismissal::eventFilter(QObject *watched, QEvent *event) {
   if (watched == &overlay_) {
@@ -60,38 +34,26 @@ bool OverlayDismissal::eventFilter(QObject *watched, QEvent *event) {
 }
 
 void OverlayDismissal::listen() {
-  if (fd_ >= 0)
+  if (server_)
     return;
-  sockaddr_un address{};
-  if (!socketAddress(path_, address))
-    return;
-  fd_ = ::socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-  if (fd_ < 0) {
-    qWarning("Could not open the overlay close socket: %s", std::strerror(errno));
-    return;
-  }
-  // The instance lock guarantees the preceding overlay has exited. Remove
-  // its socket if it crashed before cleanup; the private directory owns it.
-  ::unlink(address.sun_path);
-  if (::bind(fd_, reinterpret_cast<const sockaddr *>(&address),
-             sizeof(address)) != 0 ||
-      ::listen(fd_, 8) != 0) {
-    qWarning("Could not listen for overlay close requests: %s", std::strerror(errno));
-    stop();
+
+  QLocalServer::removeServer(QLatin1String(kServerName));
+  server_ = new QLocalServer(this);
+  if (!server_->listen(QLatin1String(kServerName))) {
+    delete server_;
+    server_ = nullptr;
     return;
   }
-  notifier_ = new QSocketNotifier(fd_, QSocketNotifier::Read, this);
-  connect(notifier_, &QSocketNotifier::activated, this, [this] {
-    // Coalesce requests already queued, so one key cannot cancel a selection
-    // drag and then dismiss the overlay as a second Escape would.
+
+  connect(server_, &QLocalServer::newConnection, this, [this] {
     bool requested = false;
-    for (;;) {
-      const int client =
-          ::accept4(fd_, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
-      if (client < 0)
-        break;
-      ::close(client);
-      requested = true;
+    while (server_ && server_->hasPendingConnections()) {
+      QLocalSocket *client = server_->nextPendingConnection();
+      if (client) {
+        requested = true;
+        client->disconnectFromServer();
+        client->deleteLater();
+      }
     }
     if (requested && overlay_.isVisible()) {
       QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
@@ -101,30 +63,23 @@ void OverlayDismissal::listen() {
 }
 
 void OverlayDismissal::stop() {
-  if (notifier_) {
-    notifier_->setEnabled(false);
-    notifier_->deleteLater();
-    notifier_ = nullptr;
-  }
-  if (fd_ >= 0) {
-    ::close(fd_);
-    fd_ = -1;
-    QFile::remove(path_);
+  if (server_) {
+    server_->close();
+    server_->deleteLater();
+    server_ = nullptr;
+    QLocalServer::removeServer(QLatin1String(kServerName));
   }
 }
 
 bool dismissActiveOverlay() {
-  sockaddr_un address{};
-  if (!socketAddress(socketPath(), address))
-    return false;
-  const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-  if (fd < 0)
-    return false;
-  const int result = ::connect(fd, reinterpret_cast<const sockaddr *>(&address),
-                                sizeof(address));
-  // A full accept queue still belongs to a live overlay. Keep the pin while
-  // that overlay handles the requests already queued, including a slow save.
-  const bool requested = result == 0 || errno == EAGAIN;
-  ::close(fd);
-  return requested;
+  QLocalSocket socket;
+  socket.connectToServer(QLatin1String(kServerName));
+  if (socket.waitForConnected(200)) {
+    char byte = 1;
+    socket.write(&byte, 1);
+    socket.waitForBytesWritten(200);
+    socket.disconnectFromServer();
+    return true;
+  }
+  return false;
 }

@@ -56,9 +56,17 @@
 #include <QWindow>
 #include <Qt>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include "platform/win-overlay.hpp"
+#else
 #include <fcntl.h>
 #include <linux/input.h>
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <climits>
@@ -174,6 +182,89 @@ bool revealFileInFolder(const QString &path, QString &error) {
   return false;
 }
 
+#ifdef _WIN32
+bool hyprDispatch(const QString &) {
+  return true;
+}
+
+bool preservePinFrame(const QString &) {
+  return true;
+}
+
+struct CompositorMonitor {
+  QRect geometry;
+  QRect workArea;
+};
+
+QJsonArray compositorMonitors() {
+  QJsonArray result;
+  for (QScreen *screen : QGuiApplication::screens()) {
+    QJsonObject obj;
+    obj.insert(QStringLiteral("focused"), screen == QGuiApplication::primaryScreen());
+    obj.insert(QStringLiteral("x"), screen->geometry().x());
+    obj.insert(QStringLiteral("y"), screen->geometry().y());
+    obj.insert(QStringLiteral("width"), screen->geometry().width());
+    obj.insert(QStringLiteral("height"), screen->geometry().height());
+    QJsonArray reserved{
+      screen->geometry().left() - screen->availableGeometry().left(),
+      screen->geometry().top() - screen->availableGeometry().top(),
+      screen->geometry().right() - screen->availableGeometry().right(),
+      screen->geometry().bottom() - screen->availableGeometry().bottom()
+    };
+    obj.insert(QStringLiteral("reserved"), reserved);
+    result.append(obj);
+  }
+  return result;
+}
+
+CompositorMonitor compositorMonitor(const QJsonArray &monitors,
+                                    const QPoint &point = {}, bool usePoint = false) {
+  Q_UNUSED(monitors);
+  QScreen *target = nullptr;
+  if (usePoint) {
+    for (QScreen *s : QGuiApplication::screens()) {
+      if (s->geometry().contains(point)) {
+        target = s;
+        break;
+      }
+    }
+  }
+  if (!target)
+    target = QGuiApplication::primaryScreen();
+  if (target)
+    return {target->geometry(), target->availableGeometry()};
+  return {QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040)};
+}
+
+struct CompositorPin {
+  QString title;
+  QString address;
+  QRect rect;
+  bool floating = false;
+  bool pinned = false;
+  bool free = false;
+};
+
+QVector<CompositorPin> compositorPinRects() {
+  QVector<CompositorPin> pins;
+  EnumWindows([](HWND hwnd, LPARAM lParam) -> BOOL {
+    if (!IsWindowVisible(hwnd))
+      return TRUE;
+    wchar_t titleBuf[256]{};
+    GetWindowTextW(hwnd, titleBuf, 256);
+    QString title = QString::fromWCharArray(titleBuf);
+    if (title.startsWith(kPinTitlePrefix + QLatin1Char(' '))) {
+      RECT r{};
+      GetWindowRect(hwnd, &r);
+      auto *p = reinterpret_cast<QVector<CompositorPin> *>(lParam);
+      p->push_back({title, QString::number(reinterpret_cast<quintptr>(hwnd), 16),
+                    QRect(r.left, r.top, r.right - r.left, r.bottom - r.top), true, true, false});
+    }
+    return TRUE;
+  }, reinterpret_cast<LPARAM>(&pins));
+  return pins;
+}
+#else
 bool hyprDispatch(const QString &expression) {
   bool ok = false;
   const QString output = runForOutput(QStringLiteral("hyprctl"),
@@ -264,6 +355,7 @@ QVector<CompositorPin> compositorPinRects() {
   }
   return pins;
 }
+#endif
 
 // Dispatch completion precedes the compositor's animation. Reserve targets
 // under one lock so another pin cannot claim the same corner in that gap.
@@ -595,6 +687,9 @@ public:
     setWindowFlags(Qt::Window | Qt::FramelessWindowHint);
     setAttribute(Qt::WA_ShowWithoutActivating);
     setAttribute(Qt::WA_TranslucentBackground);
+#ifdef _WIN32
+    platform::winConfigurePinWindow(this);
+#endif
     // Fixed, not merely sized: min equal to max is the hint a compositor
     // honors when floating, and Hyprland floats an unresizable window on
     // its own instead of first stretching it into a tile.
@@ -1047,6 +1142,27 @@ protected:
   // whether the pointer ever moves again; the compositor tells this window
   // nothing until it does. Best effort: without permission to read the
   // devices, the pointer-event and stillness paths still finish the drag.
+#ifdef _WIN32
+  void openButtonWatch() {
+    if (!buttonPollTimer_) {
+      buttonPollTimer_ = new QTimer(this);
+      buttonPollTimer_->setInterval(20);
+      connect(buttonPollTimer_, &QTimer::timeout, this, [this] {
+        if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) {
+          finishDrag();
+          closeButtonWatch();
+        }
+      });
+    }
+    buttonPollTimer_->start();
+  }
+
+  void closeButtonWatch() {
+    if (buttonPollTimer_) {
+      buttonPollTimer_->stop();
+    }
+  }
+#else
   void openButtonWatch() {
     closeButtonWatch();
     QDir devices(QStringLiteral("/dev/input/by-id"));
@@ -1095,6 +1211,7 @@ protected:
     }
     buttonWatches_.clear();
   }
+#endif
 
   // The compositor's move grab starves this window of pointer events, so
   // the first enter or hover after the grab began is the release itself,
@@ -1708,6 +1825,9 @@ private:
   QRect dragScreen_;
   QHash<QString, QPoint> commandedTargets_;
   QVector<QPair<int, QSocketNotifier *>> buttonWatches_;
+#ifdef _WIN32
+  QTimer *buttonPollTimer_ = nullptr;
+#endif
   QRect snapSpot_;
   bool spreadActive_ = false;
   bool dragMoved_ = false;
@@ -1815,6 +1935,9 @@ int runPinnedCapture(const QString &path, PinLifetime lifetime) {
   // focus from the app the user is returning to. Hovering subsequently
   // follows normal mouse focus so pin shortcuts target the hovered capture.
   const auto applyRules = [] {
+#ifdef _WIN32
+    return true;
+#else
     bool ok = false;
     const QString output = runForOutput(
         QStringLiteral("hyprctl"),
@@ -1825,6 +1948,7 @@ int runPinnedCapture(const QString &path, PinLifetime lifetime) {
                         "no_follow_mouse = false, border_size = 0, rounding = 0, "
                         "no_shadow = true, no_blur = true })")}, &ok);
     return ok && !output.contains(QStringLiteral("error"), Qt::CaseInsensitive);
+#endif
   };
   auto *rules = new QFutureWatcher<bool>(&window);
   QObject::connect(rules, &QFutureWatcher<bool>::finished, &window,

@@ -10,7 +10,18 @@
 #include <QTemporaryDir>
 #include <QVector>
 
-#include <wayland-client-protocol.h>
+#ifndef WL_OUTPUT_TRANSFORM_NORMAL
+enum wl_output_transform {
+  WL_OUTPUT_TRANSFORM_NORMAL = 0,
+  WL_OUTPUT_TRANSFORM_90 = 1,
+  WL_OUTPUT_TRANSFORM_180 = 2,
+  WL_OUTPUT_TRANSFORM_270 = 3,
+  WL_OUTPUT_TRANSFORM_FLIPPED = 4,
+  WL_OUTPUT_TRANSFORM_FLIPPED_90 = 5,
+  WL_OUTPUT_TRANSFORM_FLIPPED_180 = 6,
+  WL_OUTPUT_TRANSFORM_FLIPPED_270 = 7,
+};
+#endif
 
 namespace {
 /** Writes an executable helper used to replace an external command. */

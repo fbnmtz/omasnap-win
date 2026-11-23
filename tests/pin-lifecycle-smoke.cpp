@@ -18,9 +18,16 @@
 #include <QStringList>
 #include <algorithm>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
 #include <fcntl.h>
 #include <sys/file.h>
 #include <unistd.h>
+#endif
 
 bool runPinExpirySmoke(QString &error) {
   PinExpiry timed(false), kept(true), pinnedLater(false), paused(false),
@@ -205,6 +212,31 @@ bool runPinLifecycleSmoke(QString &error) {
   const QString lockedPath = pinnedSnapshotPath(987658);
   if (!saveTemporarySnapshot(image, lockedPath, error))
     return false;
+#ifdef _WIN32
+  HANDLE hLocked = CreateFileW(
+      reinterpret_cast<const wchar_t *>(lockedPath.utf16()),
+      GENERIC_READ | GENERIC_WRITE,
+      0, // exclusive
+      NULL,
+      OPEN_EXISTING,
+      FILE_ATTRIBUTE_NORMAL,
+      NULL);
+  if (hLocked == INVALID_HANDLE_VALUE) {
+    error = QStringLiteral("Could not hold exclusive pin snapshot lock");
+    QFile::remove(lockedPath);
+    return false;
+  }
+  {
+    PinSnapshotFile file(lockedPath);
+    if (file.isLocked()) {
+      error = QStringLiteral("Contended pin snapshot unexpectedly locked");
+      CloseHandle(hLocked);
+      QFile::remove(lockedPath);
+      return false;
+    }
+  }
+  CloseHandle(hLocked);
+#else
   const int lockedFd =
       ::open(QFile::encodeName(lockedPath).constData(), O_RDONLY | O_CLOEXEC);
   if (lockedFd < 0 || ::flock(lockedFd, LOCK_EX | LOCK_NB) != 0) {
@@ -226,6 +258,7 @@ bool runPinLifecycleSmoke(QString &error) {
   }
   ::flock(lockedFd, LOCK_UN);
   ::close(lockedFd);
+#endif
   if (!QFileInfo::exists(lockedPath)) {
     error = QStringLiteral("Unowned pin snapshot was removed");
     return false;

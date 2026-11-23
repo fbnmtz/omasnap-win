@@ -18,7 +18,9 @@
 #include <QThread>
 
 #include <csignal>
+#ifndef _WIN32
 #include <unistd.h>
+#endif
 
 namespace {
 volatile sig_atomic_t holderTerminated = 0;

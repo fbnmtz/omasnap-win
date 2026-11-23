@@ -1,4 +1,4 @@
-/** @fileoverview Hands the single-instance lock over to a starting process. */
+/** @fileoverview Hands the single-instance lock over to a starting process on Windows. */
 #include "instance-lock.hpp"
 
 #include <QDeadlineTimer>
@@ -6,12 +6,15 @@
 #include <QLockFile>
 #include <QThread>
 
-#include <cerrno>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
 #include <csignal>
-#include <cstring>
-#include <fcntl.h>
-#include <sys/file.h>
 #include <unistd.h>
+#endif
 
 namespace {
 /** How long a starting editor waits for the running instance to let go. */
@@ -42,36 +45,49 @@ InstanceHolder readHolder(QLockFile &lock, qint64 &pid) {
   if (!lock.getLockInfo(&lockPid, &hostname, &application) || lockPid <= 0)
     return InstanceHolder::Unknown;
   pid = lockPid;
-  if (::kill(static_cast<pid_t>(lockPid), 0) != 0 && errno == ESRCH)
+
+#ifdef _WIN32
+  HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(lockPid));
+  if (!hProc)
     return InstanceHolder::Dead;
-  // A live pid is not proof: after a crash leaves the lock file behind, its
-  // pid can be reused by another omasnap process (a pin never holds the
-  // lock), which would then be sent SIGTERM. QLockFile keeps an exclusive
-  // flock() on the file from before it writes the pid until it unlocks, so
-  // a lock file nobody has flocked is stale whatever pid it names.
-  const int fd = ::open(QFile::encodeName(lock.fileName()).constData(),
-                        O_RDONLY | O_CLOEXEC);
-  if (fd >= 0) {
-    const bool unheld = ::flock(fd, LOCK_SH | LOCK_NB) == 0;
-    ::close(fd); // Also drops the probe's shared lock.
-    if (unheld)
-      return InstanceHolder::Dead;
-  }
+  DWORD exitCode = 0;
+  BOOL ok = GetExitCodeProcess(hProc, &exitCode);
+  CloseHandle(hProc);
+  if (!ok || exitCode != STILL_ACTIVE)
+    return InstanceHolder::Dead;
   return InstanceHolder::Alive;
+#else
+  if (::kill(static_cast<pid_t>(lockPid), 0) != 0)
+    return InstanceHolder::Dead;
+  return InstanceHolder::Alive;
+#endif
 }
 
 enum class SignalOutcome { Sent, AlreadyGone, Failed };
 
 SignalOutcome terminateHolder(qint64 pid, QString &error) {
+#ifdef _WIN32
+  HANDLE hProc = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, static_cast<DWORD>(pid));
+  if (!hProc) {
+    if (GetLastError() == ERROR_INVALID_PARAMETER)
+      return SignalOutcome::AlreadyGone;
+    error = QStringLiteral("Could not access running omasnap instance (pid %1)").arg(pid);
+    return SignalOutcome::Failed;
+  }
+  if (!TerminateProcess(hProc, 0)) {
+    CloseHandle(hProc);
+    error = QStringLiteral("Could not terminate running omasnap instance (pid %1)").arg(pid);
+    return SignalOutcome::Failed;
+  }
+  WaitForSingleObject(hProc, 1000);
+  CloseHandle(hProc);
+  return SignalOutcome::Sent;
+#else
   if (::kill(static_cast<pid_t>(pid), SIGTERM) == 0)
     return SignalOutcome::Sent;
-  if (errno == ESRCH)
-    return SignalOutcome::AlreadyGone;
-  error = QStringLiteral("Could not stop the running omasnap instance "
-                         "(pid %1): %2")
-              .arg(pid)
-              .arg(QString::fromLocal8Bit(std::strerror(errno)));
+  error = QStringLiteral("Could not stop running omasnap instance (pid %1)").arg(pid);
   return SignalOutcome::Failed;
+#endif
 }
 
 /** Claims a lock file whose owner is gone. */
@@ -80,8 +96,7 @@ InstanceLockResult claimAbandonedLock(QLockFile &lock) {
   if (lock.tryLock(0))
     return {true, 0, {}, 0};
   return {false, kInstanceLockErrorExitCode,
-          QStringLiteral("Could not claim the abandoned single-instance lock "
-                         "file %1")
+          QStringLiteral("Could not claim the abandoned single-instance lock file %1")
               .arg(lock.fileName()),
           0};
 }
@@ -95,7 +110,6 @@ bool waitForHandover(QLockFile &lock) {
     qint64 pid = 0;
     if (lock.error() == QLockFile::LockFailedError &&
         readHolder(lock, pid) != InstanceHolder::Alive) {
-      // The old process died without unlinking its lock file.
       lock.removeStaleLockFile();
       if (lock.tryLock(0))
         return true;
@@ -125,7 +139,6 @@ InstanceAction decideInstanceAction(InstanceLockProbe probe,
 }
 
 InstanceLockResult acquireInstanceLock(QLockFile &lock, InstanceMode mode) {
-  // Never expire a lock by age: a long annotation session is not stale.
   lock.setStaleLockTime(0);
   const InstanceLockProbe probe = probeLock(lock);
   qint64 holderPid = 0;
@@ -144,7 +157,7 @@ InstanceLockResult acquireInstanceLock(QLockFile &lock, InstanceMode mode) {
     case SignalOutcome::Sent:
       return {false, kInstanceCancelledExitCode, {}, holderPid};
     case SignalOutcome::AlreadyGone:
-      return claimAbandonedLock(lock); // Nothing to cancel; act as the first.
+      return claimAbandonedLock(lock);
     case SignalOutcome::Failed:
       return {false, kInstanceLockErrorExitCode, error, 0};
     }

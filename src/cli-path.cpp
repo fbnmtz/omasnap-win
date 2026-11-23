@@ -49,8 +49,7 @@ void configureCaptureCommandLine(QCommandLineParser &parser, bool beforeQt) {
     }
   }
   parser.setApplicationDescription(QStringLiteral(
-      "Native Wayland screenshot and annotation overlay for Hyprland and "
-      "Omarchy.\n"
+      "Fast screenshot and annotation overlay for Windows 10/11.\n"
       "\n"
       "With no target, drag for a region, click a window, or click open "
       "space for\nthe full focused monitor. Captures save, copy to the clipboard, "
@@ -145,6 +144,10 @@ void configureCaptureCommandLine(QCommandLineParser &parser, bool beforeQt) {
       QStringLiteral("Capture a scrolling region and stitch it into one tall "
                      "image, then copy it and show a timed preview."));
   parser.addOption(scrollOption);
+  const QCommandLineOption trayOption(
+      {QStringLiteral("tray"), QStringLiteral("daemon")},
+      QStringLiteral("Run in the background with system tray icon and global hotkeys."));
+  parser.addOption(trayOption);
   parser.addPositionalArgument(
       QStringLiteral("target"),
       QStringLiteral("Capture mode (smart, region, windows, fullscreen, scroll) or the "

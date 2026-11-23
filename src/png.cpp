@@ -16,7 +16,12 @@
 #include <QtEndian>
 #include <QtTypes>
 
+#if __has_include(<libdeflate.h>)
+#define HAS_LIBDEFLATE 1
 #include <libdeflate.h>
+#else
+#define HAS_LIBDEFLATE 0
+#endif
 
 #include <array>
 #include <cstring>
@@ -29,6 +34,7 @@ QString logicalSizeText(const QSize &size) {
   return QStringLiteral("%1x%2").arg(size.width()).arg(size.height());
 }
 
+#if HAS_LIBDEFLATE
 bool writeChunk(QIODevice &device, const char (&type)[5], const QByteArray &data) {
   std::array<char, 8> header{};
   qToBigEndian(static_cast<quint32>(data.size()), header.data());
@@ -41,6 +47,7 @@ bool writeChunk(QIODevice &device, const char (&type)[5], const QByteArray &data
          device.write(data) == data.size() &&
          device.write(checksum.data(), checksum.size()) == qsizetype(checksum.size());
 }
+#endif
 } // namespace
 
 void setPngLogicalSize(QImage &image, const QSize &size) {
@@ -81,6 +88,11 @@ bool writePng(const QImage &image, QIODevice &device) {
   if (image.isNull() || !device.isWritable())
     return false;
 
+#if !HAS_LIBDEFLATE
+  QImageWriter writer(&device, "PNG");
+  writer.setCompression(11);
+  return writer.write(image);
+#else
   const bool alpha = image.hasAlphaChannel();
   const QPixelFormat format = image.pixelFormat();
   const qsizetype rowBytes = qsizetype(image.width()) * (alpha ? 4 : 3);
@@ -152,4 +164,5 @@ bool writePng(const QImage &image, QIODevice &device) {
                                      image.text(kLogicalSizeKey).toLatin1()))
     return false;
   return writeChunk(device, "IDAT", compressed) && writeChunk(device, "IEND", {});
+#endif
 }

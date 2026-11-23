@@ -43,11 +43,24 @@
 #include <utility>
 #include <cerrno>
 #include <cmath>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
 #include <fcntl.h>
-#include <numbers>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
+#include <numbers>
+#include "platform/platform.hpp"
+#include "platform/win-capture.hpp"
+#include "platform/win-window-info.hpp"
+#include "platform/win-clipboard.hpp"
+#include "platform/win-system.hpp"
+#include "platform/win-ocr.hpp"
 
 /// Mat a Framed canvas keeps beyond a layer that outgrew the normal frame.
 constexpr qreal kFramedLayerMargin = 15.0;
@@ -272,46 +285,11 @@ QRectF captureCanvasRect(const QSizeF &sourceFrameSize,
 }
 
 bool ensurePrivateDirectory(const QString &path) {
-  if (path.isEmpty())
-    return false;
-
-  const QString cleanPath = QDir::cleanPath(path);
-  const QByteArray encoded = QFile::encodeName(cleanPath);
-  const int fd = ::open(encoded.constData(),
-                        O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-  if (fd >= 0) {
-    struct stat info{};
-    const bool ownedDirectory = ::fstat(fd, &info) == 0 &&
-                                S_ISDIR(info.st_mode) &&
-                                info.st_uid == ::geteuid();
-    const bool secured = ownedDirectory && ::fchmod(fd, S_IRWXU) == 0;
-    ::close(fd);
-    return secured;
-  }
-  if (errno != ENOENT)
-    return false;
-
-  const QString parent = QFileInfo(cleanPath).dir().absolutePath();
-  if (parent.isEmpty() || parent == cleanPath)
-    return false;
-  if (!QFileInfo(parent).isDir() && !ensurePrivateDirectory(parent))
-    return false;
-
-  if (::mkdir(encoded.constData(), S_IRWXU) == 0)
-    return true;
-  return errno == EEXIST && ensurePrivateDirectory(cleanPath);
+  return platform::winEnsurePrivateDirectory(path);
 }
 
 QString secureRuntimeDirectory() {
-  QString runtime =
-      QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
-  if (runtime.isEmpty()) {
-    runtime = QDir(QDir::tempPath())
-                  .filePath(QStringLiteral("omasnap-%1").arg(::getuid()));
-  } else {
-    runtime = QDir(runtime).filePath(QStringLiteral("omasnap"));
-  }
-  return ensurePrivateDirectory(runtime) ? QDir::cleanPath(runtime) : QString();
+  return platform::winSecureRuntimeDirectory();
 }
 
 namespace {
@@ -375,33 +353,7 @@ ProcessResult runProcess(const QString &program, const QStringList &arguments,
           finished ? process.exitCode() : -1, finished};
 }
 
-bool copyToWaylandClipboard(const QString &mimeType, const QByteArray &payload,
-                            QString &error) {
-  QByteArray lastError;
-  for (int attempt = 0; attempt < 2; ++attempt) {
-    const ProcessResult copied =
-        runProcess(QStringLiteral("wl-copy"),
-                   {QStringLiteral("--type"), mimeType}, payload, 5000);
-    if (!copied.finished || copied.exitCode != 0) {
-      lastError = copied.error;
-      continue;
-    }
 
-    const ProcessResult verified = runProcess(
-        QStringLiteral("wl-paste"),
-        {QStringLiteral("--no-newline"), QStringLiteral("--type"), mimeType},
-        {}, 5000);
-    if (verified.finished && verified.exitCode == 0 &&
-        verified.output == payload)
-      return true;
-    lastError = verified.error;
-    if (lastError.isEmpty())
-      lastError = QByteArrayLiteral("clipboard verification did not match");
-  }
-  error = QStringLiteral("Could not persist clipboard: %1")
-              .arg(QString::fromUtf8(lastError).trimmed());
-  return false;
-}
 
 QString runtimePath(const QString &name) {
   const QString runtime = secureRuntimeDirectory();
@@ -1354,18 +1306,7 @@ void paintCaptureImageShadow(QPainter &painter, const QRectF &imageRect,
 }
 
 bool probeFocusedMonitor(MonitorInfo &monitor, QString &error, int timeoutMs) {
-  StartupTimingScope timing("hyprctl monitors + parse");
-  const ProcessResult monitors =
-      runProcess(QStringLiteral("hyprctl"),
-                 {QStringLiteral("monitors"), QStringLiteral("-j")}, {},
-                 timeoutMs);
-  if (!monitors.finished || monitors.exitCode != 0 ||
-      !parseMonitor(monitors.output, monitor, error)) {
-    if (error.isEmpty())
-      error = QString::fromUtf8(monitors.error).trimmed();
-    return false;
-  }
-  return true;
+  return platform::winProbeFocusedMonitor(monitor, error, timeoutMs);
 }
 
 bool captureMonitorPixels(const MonitorInfo &monitor, CaptureData &capture,
@@ -1377,17 +1318,6 @@ bool captureMonitorPixels(const MonitorInfo &monitor, CaptureData &capture,
   if (geometry.size().isEmpty()) {
     error = QStringLiteral("Focused monitor reported an empty geometry");
     return false;
-  }
-
-  // Window discovery is independent of the screen grab, so let the hyprctl
-  // round trip overlap the in-process output capture.
-  QProcess clients;
-  if (includeWindows) {
-    clients.setProcessChannelMode(QProcess::SeparateChannels);
-    clients.start(QStringLiteral("hyprctl"),
-                  {QStringLiteral("clients"), QStringLiteral("-j")});
-    clients.closeWriteChannel();
-    startupTimingMark("hyprctl clients launched");
   }
 
   const QString testCapture = qEnvironmentVariable("OMASNAP_TEST_CAPTURE");
@@ -1408,12 +1338,8 @@ bool captureMonitorPixels(const MonitorInfo &monitor, CaptureData &capture,
   capture.previewSize = geometry.size();
 
   if (includeWindows) {
-    if (!clients.waitForFinished(10000))
-      clients.kill();
-    else if (clients.exitCode() == 0)
-      capture.windows =
-          parseWindows(clients.readAllStandardOutput(), capture.monitor);
-    startupTimingMark("hyprctl clients collected");
+    capture.windows = platform::winEnumerateWindows(capture.monitor);
+    startupTimingMark("windows collected");
   }
   return true;
 }
@@ -1643,109 +1569,21 @@ QImage applyRedactionsScaled(QImage image, const QVector<Annotation> &redactions
 }
 
 bool loadClipboardImage(QImage &image, QString &error, qint64 maxImageBytes) {
-  image = {};
-  error.clear();
-
-  const ProcessResult listed =
-      runProcess(QStringLiteral("wl-paste"), {QStringLiteral("--list-types")},
-                 {}, 5000);
-  if (!listed.finished || listed.exitCode != 0) {
-    const QString detail = QString::fromUtf8(listed.error).trimmed();
-    error = detail.isEmpty()
-                ? QStringLiteral("Could not read the Wayland clipboard")
-                : QStringLiteral("Could not read the Wayland clipboard: %1")
-                      .arg(detail);
-    return false;
-  }
-
-  const QStringList offered =
-      QString::fromUtf8(listed.output)
-          .split('\n', Qt::SkipEmptyParts, Qt::CaseSensitive);
-  QStringList imageTypes;
-  const QStringList preferred{QStringLiteral("image/png"),
-                              QStringLiteral("image/jpeg"),
-                              QStringLiteral("image/webp"),
-                              QStringLiteral("image/bmp")};
-  for (const QString &mimeType : preferred) {
-    if (offered.contains(mimeType))
-      imageTypes.append(mimeType);
-  }
-  for (const QString &mimeType : offered) {
-    const QString trimmed = mimeType.trimmed();
-    if (trimmed.startsWith(QStringLiteral("image/")) &&
-        !imageTypes.contains(trimmed))
-      imageTypes.append(trimmed);
-  }
-  if (imageTypes.isEmpty()) {
-    error = QStringLiteral("Clipboard does not contain an image");
-    return false;
-  }
-
-  bool receivedImageData = false;
-  bool refusedTooLarge = false;
-  QString readError;
-  for (const QString &mimeType : imageTypes) {
-    // The clipboard owner decides how much wl-paste delivers; stop reading
-    // at the limit and try the next, perhaps smaller, offered format.
-    const ProcessResult pasted = runProcess(
-        QStringLiteral("wl-paste"),
-        {QStringLiteral("--no-newline"), QStringLiteral("--type"), mimeType},
-        {}, 5000, {}, maxImageBytes);
-    if (pasted.outputTooLarge) {
-      refusedTooLarge = true;
-      continue;
-    }
-    if (!pasted.finished || pasted.exitCode != 0) {
-      const QString detail = QString::fromUtf8(pasted.error).trimmed();
-      if (!detail.isEmpty())
-        readError = detail;
-      continue;
-    }
-    receivedImageData = true;
-    image = QImage::fromData(pasted.output);
-    if (!image.isNull())
-      return true;
-  }
-
-  if (refusedTooLarge) {
-    error = QStringLiteral("Clipboard image is too large to open (over %1 MiB)")
-                .arg(maxImageBytes >> 20);
-    return false;
-  }
-  if (!receivedImageData) {
-    error = readError.isEmpty()
-                ? QStringLiteral("Could not read clipboard image")
-                : QStringLiteral("Could not read clipboard image: %1")
-                      .arg(readError);
-    return false;
-  }
-  error = QStringLiteral("Clipboard image could not be decoded");
-  return false;
+  return platform::winLoadClipboardImage(image, error, maxImageBytes);
 }
 
 bool copyPngFileToClipboard(const QString &path, QString &error) {
   StartupTimingScope timing("copy PNG to clipboard");
-  QFile input(path);
-  if (!input.open(QIODevice::ReadOnly)) {
-    error = QStringLiteral("Could not read screenshot snapshot: %1").arg(path);
+  QImage img(path);
+  if (img.isNull()) {
+    error = QStringLiteral("Could not load image: %1").arg(path);
     return false;
   }
-  const QByteArray png = input.readAll();
-  if (png.isEmpty()) {
-    error = QStringLiteral("Screenshot snapshot is empty: %1").arg(path);
-    return false;
-  }
-  return copyToWaylandClipboard(QStringLiteral("image/png"), png, error);
+  return platform::winCopyImageToClipboard(img, error);
 }
 
 bool copyImageToClipboard(const QImage &image, QString &error) {
-  QByteArray png;
-  QBuffer buffer(&png);
-  if (!buffer.open(QIODevice::WriteOnly) || !writePng(image, buffer)) {
-    error = QStringLiteral("Could not encode screenshot as PNG");
-    return false;
-  }
-  return copyToWaylandClipboard(QStringLiteral("image/png"), png, error);
+  return platform::winCopyImageToClipboard(image, error);
 }
 
 bool quickOutput(QImage image, QuickOutputMode mode, QString &error,
@@ -2699,46 +2537,11 @@ bool copyTextToClipboard(const QString &text, QString &error) {
     error = QStringLiteral("No text found in selection");
     return false;
   }
-  return copyToWaylandClipboard(QStringLiteral("text/plain;charset=utf-8"),
-                                text.toUtf8(), error);
+  return platform::winCopyTextToClipboard(text, error);
 }
 
 QString recognizeText(const QImage &image, QString &error) {
-  QByteArray payload;
-  QBuffer buffer(&payload);
-  if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "PNG")) {
-    error = QStringLiteral("Could not prepare image for OCR");
-    return {};
-  }
-
-  QString languages = qEnvironmentVariable("OMASNAP_OCR_LANGS");
-  if (languages.isEmpty())
-    languages =
-        qEnvironmentVariable("OMARCHY_OCR_LANGS", QStringLiteral("eng"));
-  languages = languages.trimmed();
-  // Tesseract's OpenMP build starts a thread per core and spins them; on a
-  // screenshot that costs about three times the CPU and adds wall time
-  // instead of saving it. One thread reads the same text faster.
-  QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
-  environment.insert(QStringLiteral("OMP_THREAD_LIMIT"), QStringLiteral("1"));
-  const ProcessResult result = runProcess(
-      QStringLiteral("tesseract"),
-      {QStringLiteral("stdin"), QStringLiteral("stdout"),
-       QStringLiteral("--oem"), QStringLiteral("1"),
-       QStringLiteral("--psm"), QStringLiteral("6"),
-       QStringLiteral("-l"), languages,
-       QStringLiteral("--dpi"), QStringLiteral("300"),
-       QStringLiteral("-c"), QStringLiteral("preserve_interword_spaces=1")},
-      payload, 30000, environment);
-  if (!result.finished || result.exitCode != 0) {
-    error = QStringLiteral("OCR failed for languages %1: %2")
-                .arg(languages, QString::fromUtf8(result.error).trimmed());
-    return {};
-  }
-  const QString text = QString::fromUtf8(result.output).trimmed();
-  if (text.isEmpty())
-    error = QStringLiteral("No text found in selection");
-  return text;
+  return platform::winRecognizeText(image, error);
 }
 
 bool notifySavedCaptures() {
@@ -2836,14 +2639,9 @@ QStringList captureNotificationArguments(
 void sendCaptureNotification(
     const QString &message, const QString &imagePath, const QString &recentId,
     const std::function<bool(const QString &, const QStringList &)> &launcher) {
-  const QString program = QStringLiteral("omarchy-notification-send");
-  const bool toast = notifySavedCaptures() && !imagePath.isEmpty();
-  const QStringList arguments = captureNotificationArguments(
-      message, imagePath, recentId, toast,
-      toast ? omarchyText() : std::function<QString(const QString &)>{});
-  if (!(launcher ? launcher(program, arguments)
-                 : QProcess::startDetached(program, arguments)))
-    qWarning("Could not start %s", qPrintable(program));
+  Q_UNUSED(recentId);
+  Q_UNUSED(launcher);
+  platform::winSendNotification(QStringLiteral("omasnap"), message, imagePath);
 }
 
 void describeFileCapture(CaptureData &capture, QImage image,
