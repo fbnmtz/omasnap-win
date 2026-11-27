@@ -1,0 +1,17 @@
+﻿# omasnap configuration file
+# Place in %APPDATA%\omasnap\omasnap.conf or alongside omasnap.exe
+
+[output]
+# Screenshot save directory (defaults to Pictures\Screenshots if empty)
+# directory = C:\Users\Username\Pictures\Screenshots
+
+# Filename pattern (%Y: year, %m: month, %d: day, %H: hour, %M: min, %S: sec, %a: app name)
+# filename = %Y-%m-%d_%H-%M-%S_%a.png
+
+[editor]
+# Start editor in a floating window rather than fullscreen overlay
+# mode = window
+
+[palette]
+# Custom color palette (hex codes separated by comma)
+# colors = #ff5555,#50fa7b,#f1fa8c,#bd93f9,#ff79c6,#8be9fd
