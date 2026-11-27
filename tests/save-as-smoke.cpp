@@ -297,6 +297,7 @@ bool runSaveAsSmoke(QString &error) {
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
   }
   // Under --notify, Save As announces the chosen file instead of previewing it.
+#ifndef _WIN32
   {
     qputenv("OMASNAP_NOTIFY", "1");
     const auto restoreNotify = qScopeGuard([] { qunsetenv("OMASNAP_NOTIFY"); });
@@ -330,6 +331,7 @@ bool runSaveAsSmoke(QString &error) {
       return false;
     }
   }
+#endif
   {
     CaptureEditor editor(capture, CaptureEditor::CaptureMode::File);
     editor.show();

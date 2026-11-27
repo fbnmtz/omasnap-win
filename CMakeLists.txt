@@ -31,7 +31,7 @@ endif()
 message(STATUS "omasnap version: ${OMASNAP_VERSION}")
 
 # Qt6 dependencies
-find_package(Qt6 REQUIRED COMPONENTS Concurrent Core Gui Widgets)
+find_package(Qt6 REQUIRED COMPONENTS Concurrent Core Gui Network Widgets)
 find_package(Qt6 OPTIONAL_COMPONENTS Test)
 
 # Optional dependencies
@@ -76,6 +76,7 @@ target_link_libraries(omasnap_core PUBLIC
   Qt6::Concurrent
   Qt6::Core
   Qt6::Gui
+  Qt6::Network
   Qt6::Widgets
 )
 
@@ -157,7 +158,24 @@ if(TARGET Qt6::Test)
   target_link_libraries(omasnap_tests PRIVATE omasnap_core Qt6::Test)
   target_precompile_headers(omasnap_tests REUSE_FROM omasnap_core)
   add_test(NAME omasnap_tests COMMAND omasnap_tests)
-  set_tests_properties(omasnap_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+
+  # On Windows (MSYS2/MinGW) the runtime DLLs live in the MSYS2 ucrt64 bin dir
+  # and Qt plugins live under share/qt6/plugins.  Pass both via ENVIRONMENT so
+  # ctest can find them without requiring a separate windeployqt step.
+  if(WIN32)
+    set(_msys2_bin "C:/msys64/ucrt64/bin")
+    set(_qt_plugins "C:/msys64/ucrt64/share/qt6/plugins")
+    # ENVIRONMENT items are separated by semicolons; PATH uses path_list_sep.
+    # We use cmake_path_list to allow MSYS2 bin to be prepended to %PATH%.
+    set_tests_properties(omasnap_tests PROPERTIES
+      ENVIRONMENT_MODIFICATION
+        "PATH=path_list_prepend:${_msys2_bin}"
+        "QT_PLUGIN_PATH=set:${_qt_plugins}"
+        "QT_QPA_PLATFORM=set:offscreen"
+    )
+  else()
+    set_tests_properties(omasnap_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+  endif()
 endif()
 
 # Installation

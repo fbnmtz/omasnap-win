@@ -316,7 +316,7 @@ bool runPinLifecycleSmoke(QString &error) {
                                    operationLogPath(preview), thumbnail};
   for (const QString &filePath : documentFiles) {
     QFile agedFile(filePath);
-    if (!agedFile.open(QIODevice::ReadOnly) ||
+    if (!agedFile.open(QIODevice::ReadWrite | QIODevice::ExistingOnly) ||
         !agedFile.setFileTime(QDateTime::currentDateTime().addDays(-2),
                               QFileDevice::FileModificationTime)) {
       error = QStringLiteral("Could not age pin document");
@@ -350,7 +350,7 @@ bool runPinLifecycleSmoke(QString &error) {
   if (!saveTemporarySnapshot(image, abandonedPath, error))
     return false;
   QFile abandonedFile(abandonedPath);
-  if (!abandonedFile.open(QIODevice::ReadOnly) ||
+  if (!abandonedFile.open(QIODevice::ReadWrite | QIODevice::ExistingOnly) ||
       !abandonedFile.setFileTime(QDateTime::currentDateTime().addDays(-2),
                                  QFileDevice::FileModificationTime)) {
     error = QStringLiteral("Could not age abandoned pin snapshot");

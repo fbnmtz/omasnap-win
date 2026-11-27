@@ -25,7 +25,13 @@ QString resolveLocalImagePath(const QString &target) {
     path = target;
 
   const QFileInfo file(path);
-  return file.isFile() ? file.absoluteFilePath() : QString{};
+  if (!file.isFile())
+    return {};
+  // Qt's QFileInfo::absoluteFilePath() always uses forward slashes internally.
+  // Normalise to forward slashes so that callers comparing against a path
+  // built with QDir::filePath() (which also uses '/') get a consistent result,
+  // regardless of whether the input came via QUrl::toLocalFile() or directly.
+  return QDir::fromNativeSeparators(file.absoluteFilePath());
 }
 
 void configureCaptureCommandLine(QCommandLineParser &parser, bool beforeQt) {

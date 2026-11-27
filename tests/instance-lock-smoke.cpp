@@ -266,8 +266,10 @@ bool runReusedPidStaleLockCheck(const QString &root, QString &error) {
 
 /** An unusable lock path must fail loudly, not look like a second instance. */
 bool runUnwritableLockCheck(const QString &root, QString &error) {
+#ifndef _WIN32
   if (::geteuid() == 0)
     return true; // Root ignores the permission bits this check relies on.
+#endif
   const QString locked = QDir(root).filePath(QStringLiteral("no-write"));
   if (!QDir().mkdir(locked) ||
       !QFile::setPermissions(locked, QFileDevice::ReadOwner |
@@ -318,11 +320,15 @@ bool runInstanceLockReusedPidSmoke(QString &error) {
 }
 
 int runInstanceLockHolder(const QString &lockPath) {
+#ifdef _WIN32
+  signal(SIGTERM, [](int) { holderTerminated = 1; });
+#else
   struct sigaction action{};
   action.sa_handler = [](int) { holderTerminated = 1; };
   sigemptyset(&action.sa_mask);
   if (::sigaction(SIGTERM, &action, nullptr) != 0)
     return 95;
+#endif
   QLockFile lock(lockPath);
   lock.setStaleLockTime(0);
   if (!lock.tryLock(0))

@@ -12,8 +12,14 @@
 QFont chromeFont(int pixelSize, bool bold) {
   static const QFont base = [] {
     QFont font;
+#ifdef _WIN32
+    font.setFamilies({QStringLiteral("Inter Display"),
+                      QStringLiteral("Segoe UI"),
+                      QStringLiteral("Noto Sans")});
+#else
     font.setFamilies({QStringLiteral("Adwaita Sans"),
                       QStringLiteral("Noto Sans")});
+#endif
     return font;
   }();
   QFont font = base;
@@ -24,8 +30,14 @@ QFont chromeFont(int pixelSize, bool bold) {
 
 QFont chromeDefaultFont() {
   QFont font;
+#ifdef _WIN32
+  font.setFamilies({QStringLiteral("Inter Display"),
+                    QStringLiteral("Segoe UI"),
+                    QStringLiteral("Noto Sans")});
+#else
   font.setFamilies({QStringLiteral("Adwaita Sans"),
                     QStringLiteral("Noto Sans")});
+#endif
   font.setPointSize(11);
   return font;
 }
@@ -33,7 +45,15 @@ QFont chromeDefaultFont() {
 QFont chromeMonoFont(int pixelSize, bool bold) {
   static const QFont base = [] {
     QFont font;
+    font.setStyleHint(QFont::Monospace);
+    font.setFixedPitch(true);
+#ifdef _WIN32
+    font.setFamilies({QStringLiteral("JetBrains Mono"),
+                      QStringLiteral("Consolas"),
+                      QStringLiteral("Courier New")});
+#else
     font.setFamilies({QStringLiteral("monospace")});
+#endif
     return font;
   }();
   QFont font = base;

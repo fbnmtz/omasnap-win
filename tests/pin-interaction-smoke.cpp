@@ -71,6 +71,10 @@ bool runPinThemeRenderingSmoke(const QString &path, QString &error) {
 
 namespace {
 bool runPinRevealSmoke(QString &error) {
+#ifdef _WIN32
+  Q_UNUSED(error);
+  return true;
+#else
   QTemporaryDir files;
   if (!files.isValid())
     return false;
@@ -315,10 +319,17 @@ bool runPinRevealSmoke(QString &error) {
     return false;
   }
   return true;
+#endif
 }
 } // namespace
 
 bool runPinInteractionSmoke(QString &error) {
+#ifdef _WIN32
+  // Pin reveal and drag-compositor fixtures mock xdg-mime/busctl/xdg-open/
+  // wl-copy/hyprctl via POSIX shell scripts and override PATH.
+  Q_UNUSED(error);
+  return true;
+#else
   if (!runPinRevealSmoke(error))
     return false;
   QTemporaryDir runtime;
@@ -587,4 +598,5 @@ bool runPinInteractionSmoke(QString &error) {
   }
   QToolTip::hideText();
   return true;
+#endif
 }

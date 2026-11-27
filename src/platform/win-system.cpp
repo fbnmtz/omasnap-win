@@ -42,23 +42,21 @@ bool winSpawnScrollInjector(
     error = QStringLiteral("Invalid injector arguments");
     return false;
   }
+  if (stop->load(std::memory_order_acquire))
+    return false;
 
   std::thread worker([stop, handshake, parkX, parkY, axis]() {
     // Park mouse pointer inside target capture region
     SetCursorPos(parkX, parkY);
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
-    // Announce ready cycle 1 (unscrolled first frame)
-    handshake->ready(1);
+    // Cycle 1: announce unscrolled first frame
+    std::uint64_t cycle = handshake->publishReady();
 
-    for (int cycle = 2;; ++cycle) {
-      if (stop->load(std::memory_order_acquire))
+    while (true) {
+      const std::optional<int> notches = handshake->waitForCapture(cycle, *stop);
+      if (!notches)
         break;
-
-      // Wait for consumer handshake acknowledgment
-      if (!handshake->waitForAck(stop))
-        break;
-
       if (stop->load(std::memory_order_acquire))
         break;
 
@@ -67,18 +65,20 @@ bool winSpawnScrollInjector(
       input.type = INPUT_MOUSE;
       if (axis == stitch::Axis::Vertical) {
         input.mi.dwFlags = MOUSEEVENTF_WHEEL;
-        input.mi.mouseData = static_cast<DWORD>(-WHEEL_DELTA);
+        input.mi.mouseData = static_cast<DWORD>(-WHEEL_DELTA * (*notches));
       } else {
         input.mi.dwFlags = MOUSEEVENTF_HWHEEL;
-        input.mi.mouseData = static_cast<DWORD>(WHEEL_DELTA);
+        input.mi.mouseData = static_cast<DWORD>(WHEEL_DELTA * (*notches));
       }
       SendInput(1, &input, sizeof(INPUT));
 
       // Settle delay so target page can redraw
       std::this_thread::sleep_for(std::chrono::milliseconds(30));
 
-      // Announce rendered frame for this cycle
-      handshake->ready(cycle);
+      if (stop->load(std::memory_order_acquire))
+        break;
+
+      cycle = handshake->publishReady();
     }
 
     stop->store(true, std::memory_order_release);

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "stitch.hpp"
+#include "auto-capture.hpp"
 #include <QString>
 #include <memory>
 #include <atomic>

@@ -31,3 +31,14 @@ bool runClipboardSmoke(QString &error) {
 
   return true;
 }
+
+bool runClipboardSizeLimitSmoke(QString &error) {
+  QImage loaded;
+  QString loadError;
+  // Passing 1 byte limit should safely trigger rejection for typical clipboard images
+  if (loadClipboardImage(loaded, loadError, 1)) {
+    error = QStringLiteral("Expected clipboard load to reject oversized image");
+    return false;
+  }
+  return true;
+}
